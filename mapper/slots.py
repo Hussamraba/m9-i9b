@@ -14,38 +14,209 @@ See `data/eval_questions.jsonl` for the gold (question_text, shape, slots)
 triples used by the autograder.
 """
 
+import re
+
+import spacy
+
 from .shapes import ShapeId
 
 
+CUISINE_NAMES = [
+    "World",
+    "Asian",
+    "European",
+    "Americas",
+    "Chinese",
+    "Japanese",
+    "Indian",
+    "Thai",
+    "Sichuan",
+    "Italian",
+    "French",
+    "Spanish",
+    "Tuscan",
+    "Sicilian",
+    "Mexican",
+    "NorthAmerican",
+]
+
+INGREDIENT_NAMES = [
+    "ginger",
+    "garlic",
+    "basil",
+    "orange",
+    "turkey",
+    "sage",
+    "salt",
+    "pepper",
+    "peppercorn",
+    "szechuan peppercorn",
+    "chili",
+    "tomato",
+    "onion",
+    "scallion",
+    "soy sauce",
+    "rice",
+    "rice noodles",
+    "wheat noodles",
+    "egg",
+    "chicken",
+    "beef",
+    "pork",
+    "tofu",
+    "shrimp",
+    "fish",
+    "lemon",
+    "lime",
+    "cilantro",
+    "parsley",
+    "thyme",
+    "rosemary",
+    "oregano",
+    "flour",
+    "butter",
+    "cheese",
+    "cream",
+    "milk",
+    "olive oil",
+    "sesame oil",
+    "vinegar",
+]
+
+TECHNIQUE_NAMES = [
+    "wok",
+    "braise",
+    "saute",
+    "roast",
+    "grill",
+    "steam",
+    "fry",
+    "bake",
+    "boil",
+    "simmer",
+    "smoke",
+    "poach",
+]
+
+AUTHOR_NAMES = [
+    "Maria Rossi",
+    "Giovanni Ferri",
+    "Chen Wei",
+    "Li Mei",
+    "Hiro Tanaka",
+    "Priya Sharma",
+    "Somchai Phan",
+    "Pierre Dubois",
+    "Carmen Lopez",
+    "Diego Hernandez",
+    "Basil Roy",
+    "Sage Lindholm",
+]
+
+
+try:
+    _NLP = spacy.load("en_core_web_sm")
+except OSError as exc:
+    raise RuntimeError(
+        "spaCy model 'en_core_web_sm' is required for mapper.slot extraction. "
+        "Install it with: python -m spacy download en_core_web_sm"
+    ) from exc
+
+
+def _find_canonical_word(question_lower: str, vocabulary: list[str]) -> str | None:
+    for token in sorted(vocabulary, key=len, reverse=True):
+        if re.search(rf"\b{re.escape(token.lower())}\b", question_lower):
+            return token
+    return None
+
+
+def _extract_author(question: str) -> str:
+    doc = _NLP(question)
+    for ent in doc.ents:
+        if ent.label_ == "PERSON":
+            return ent.text
+
+    question_lower = question.lower()
+    for author in AUTHOR_NAMES:
+        if author.lower() in question_lower:
+            return author
+
+    raise ValueError(f"Could not extract author from question: {question}")
+
+
+def _extract_cuisine(question: str) -> str:
+    cuisine = _find_canonical_word(question.lower(), CUISINE_NAMES)
+    if cuisine is None:
+        raise ValueError(f"Could not extract cuisine from question: {question}")
+    return cuisine
+
+
+def _extract_ingredient(question: str) -> str:
+    ingredient = _find_canonical_word(question.lower(), INGREDIENT_NAMES)
+    if ingredient is None:
+        raise ValueError(f"Could not extract ingredient from question: {question}")
+    return ingredient
+
+
+def _extract_technique(question: str) -> str:
+    technique = _find_canonical_word(question.lower(), TECHNIQUE_NAMES)
+    if technique is None:
+        raise ValueError(f"Could not extract technique from question: {question}")
+    return technique
+
+
 def extract_slots(question: str, shape: ShapeId) -> dict:
-    """Extract slot values for the given shape from the question text.
+    question_lower = question.lower()
+    if shape == ShapeId.Q1:
+        return {"ingredient": _extract_ingredient(question)}
+    if shape == ShapeId.Q2:
+        return {"author": _extract_author(question)}
+    if shape == ShapeId.Q3:
+        return {"cuisine": _extract_cuisine(question)}
+    if shape == ShapeId.Q4:
+        return {"cuisine": _extract_cuisine(question)}
+    if shape == ShapeId.Q5:
+        return {
+            "cuisine": _extract_cuisine(question),
+            "ingredient": _extract_ingredient(question),
+        }
+    if shape == ShapeId.Q6:
+        return {
+            "cuisine": _extract_cuisine(question),
+            "ingredient": _extract_ingredient(question),
+        }
+    if shape == ShapeId.Q7:
+        return {"technique": _extract_technique(question)}
+    if shape == ShapeId.Q8:
+        return {
+            "author": _extract_author(question),
+            "ingredient": _extract_ingredient(question),
+        }
+    if shape == ShapeId.Q9:
+        return {"cuisine": _extract_cuisine(question)}
+    if shape == ShapeId.Q10:
+        match = re.search(r"under\s+(\d+)\s*minutes", question_lower)
+        if not match:
+            raise ValueError(f"Could not extract max_minutes from question: {question}")
+        return {"max_minutes": int(match.group(1))}
+    if shape == ShapeId.Q11:
+        return {"cuisine": _extract_cuisine(question)}
+    if shape == ShapeId.Q12:
+        return {"cuisine": _extract_cuisine(question)}
+    if shape == ShapeId.Q13:
+        return {"ingredient": _extract_ingredient(question)}
+    if shape == ShapeId.Q14:
+        if "but not" in question_lower:
+            positive, negative = question_lower.split("but not", 1)
+        elif "without" in question_lower:
+            positive, negative = question_lower.split("without", 1)
+        else:
+            raise ValueError(f"Could not split negation in question: {question}")
+        return {
+            "ingredient": _extract_ingredient(positive),
+            "exclude_ingredient": _extract_ingredient(negative),
+        }
+    if shape == ShapeId.Q15:
+        return {"technique": _extract_technique(question)}
 
-    Suggested approach:
-      - spaCy NER for PERSON entities (q2, q8 author slot).
-      - A short hand-authored vocabulary list of the cuisines and
-        ingredients in the recipe KG — string-match the question against
-        it case-insensitively. The lists are small (16 cuisines, 40
-        ingredients) so a literal-match approach is fine.
-      - For q10: a regex like `under (\\d+)\\s*minutes` to pull the
-        integer threshold.
-      - For q14: split the question on "but not" / "without" to get the
-        positive and negative ingredient slots.
-
-    Return a dict whose keys EXACTLY match the `$param` names in
-    shapes.CANONICAL_CYPHER[shape]. Returning a slot dict missing a
-    required parameter will surface as a Neo4j ParameterMissing error
-    at query time — that is fail-loud and desired.
-
-    Values must be the canonical form the KG uses (e.g., 'Italian' not
-    'italian'; 'ginger' not 'Ginger'). Match against the schema vocabulary
-    rather than echoing the surface form of the question.
-    """
-    # TODO (slot extraction):
-    # 1. For the given shape, list the parameter names you need to fill.
-    # 2. For each parameter, use a vocabulary list or a regex over the
-    #    question text to extract the value in canonical form.
-    # 3. Return the dict.
-    raise NotImplementedError(
-        "extract_slots is not yet implemented — see the Integration Guide "
-        "Slot Extraction section."
-    )
+    raise ValueError(f"Unsupported shape for slot extraction: {shape}")
