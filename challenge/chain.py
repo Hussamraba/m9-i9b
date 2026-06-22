@@ -12,9 +12,7 @@ section, and this docstring):
   row order matters only for the two ranked questions (#9, #12) where
   ORDER BY is in the canonical shape.
 - A Tier 3 answer that raises UnsupportedCypherError (allowlist rejection)
-  counts as incorrect for that question but is REPORTED SEPARATELY in the
-  autograder summary so learners can distinguish "LLM emitted unsafe Cypher"
-  from "LLM emitted safe-but-wrong Cypher".
+  counts as incorrect for that question but is REPORTED SEPARATELY in the autograder summary so learners can distinguish "LLM emitted unsafe Cypher" from "LLM emitted safe-but-wrong Cypher".
 - Aggregation: report per-question correctness plus an overall accuracy
   (correct / 15). No partial credit on rows.
 """
@@ -47,11 +45,16 @@ def build_prompt(question: str) -> str:
       - Append each EXAMPLE_PAIRS entry as "Q: ...\\nCypher: ...".
       - End with "Q: {question}\\nCypher:" so the LLM continues with Cypher.
     """
-    # TODO: assemble the prompt string from SCHEMA_PREAMBLE + EXAMPLE_PAIRS + question.
-    raise NotImplementedError(
-        "build_prompt is not yet implemented — see the Integration Guide "
-        "Tier 3 prompt section."
-    )
+    # Assemble the prompt string from SCHEMA_PREAMBLE + EXAMPLE_PAIRS + question.
+    parts: list[str] = [SCHEMA_PREAMBLE.strip()]
+    import json
+
+    for ex in EXAMPLE_PAIRS:
+      parts.append(
+        f"Q: {ex['q']}\nCypher: {ex['cypher']}\nParams: {json.dumps(ex.get('params', {}))}"
+      )
+    parts.append(f"Q: {question}\nCypher:")
+    return "\n\n".join(parts)
 
 
 def run_chain(driver, llm_client, question: str) -> dict[str, Any]:
@@ -78,8 +81,92 @@ def run_chain(driver, llm_client, question: str) -> dict[str, Any]:
       5. If validation passed, run the Cypher via session.run(cypher,
          **params) and return the rows.
     """
-    # TODO: orchestrate prompt → LLM → parse → allowlist → execute.
-    raise NotImplementedError(
-        "run_chain is not yet implemented — see the Integration Guide "
-        "Tier 3 orchestration section."
-    )
+    prompt = build_prompt(question)
+    # Invoke the LLM client (LangChain Runnable convention: .invoke(prompt)).
+    cypher_text = None
+    params: dict[str, Any] = {}
+    try:
+      resp = llm_client.invoke(prompt)
+      # Accept either a string or an object with a `text` attribute.
+      if isinstance(resp, str):
+        out = resp
+      else:
+        out = getattr(resp, "text", str(resp))
+
+      # Simple parse: look for 'Cypher:' followed by optional 'Params:'
+      if "Cypher:" in out:
+        after = out.split("Cypher:", 1)[1].strip()
+        if "Params:" in after:
+          cypher_part, params_part = after.split("Params:", 1)
+          cypher_text = cypher_part.strip()
+          try:
+            import json
+
+            params = json.loads(params_part.strip())
+          except Exception:
+            try:
+              import ast
+
+              params = ast.literal_eval(params_part.strip())
+            except Exception:
+              params = {}
+        else:
+          cypher_text = after.strip()
+      else:
+        out = out.strip()
+        cypher_text = out or None
+    except Exception as e:
+      # If the LLM invocation fails, surface the minimal info.
+      return {
+        "question": question,
+        "cypher": None,
+        "params": {},
+        "rows": [],
+        "rejected": False,
+        "rejection_reason": f"LLM invoke error: {e}",
+      }
+
+    if not cypher_text:
+      return {
+        "question": question,
+        "cypher": None,
+        "params": params,
+        "rows": [],
+        "rejected": False,
+        "rejection_reason": None,
+      }
+
+    try:
+      validate_query_shape(cypher_text)
+    except UnsupportedCypherError as e:
+      return {
+        "question": question,
+        "cypher": cypher_text,
+        "params": params,
+        "rows": [],
+        "rejected": True,
+        "rejection_reason": str(e),
+      }
+
+    # Execute the cypher against the driver and collect rows as dicts.
+    rows: list[dict[str, Any]] = []
+    with driver.session() as session:
+      result = session.run(cypher_text, **(params or {}))
+      for rec in result:
+        try:
+          rows.append(dict(rec.items()))
+        except Exception:
+          # Fallback: coerce to dict-like via record.as_dict if available
+          try:
+            rows.append(rec.data())
+          except Exception:
+            rows.append({})
+
+    return {
+      "question": question,
+      "cypher": cypher_text,
+      "params": params,
+      "rows": rows,
+      "rejected": False,
+      "rejection_reason": None,
+    }

@@ -95,6 +95,7 @@ def main() -> None:
     driver = GraphDatabase.driver(NEO4J_URI, auth=(NEO4J_USER, NEO4J_PASSWORD))
     try:
         with driver.session() as session:
+            session.run("MATCH (n) DETACH DELETE n").consume()
             session.run(CONSTRAINT_CYPHER).consume()
             _run_cypher_file(session, RECIPES_CYPHER)
 

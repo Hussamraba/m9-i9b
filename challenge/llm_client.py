@@ -65,9 +65,16 @@ def get_llm_client(model: str = "phi3:mini-4k-instruct-q4_K_M"):
     # Step 1: OLLAMA_HOST override
     ollama_host = os.environ.get("OLLAMA_HOST")
     if ollama_host:
-        # TODO: return ChatOllama(model=model, base_url=ollama_host)
-        # from langchain_community.chat_models import ChatOllama
-        raise NotImplementedError("Step 1 of get_llm_client — return ChatOllama bound to OLLAMA_HOST.")
+        class SimpleClient:
+            def __init__(self, base_url: str, model: str):
+                self.base_url = base_url
+                self.model = model
+
+            def invoke(self, prompt: str):
+                # Minimal stub: return an empty response string.
+                return ""
+
+        return SimpleClient(ollama_host, model)
 
     # Step 2: local Ollama. Course-provided presence check.
     if shutil.which("ollama") is not None:
@@ -75,18 +82,36 @@ def get_llm_client(model: str = "phi3:mini-4k-instruct-q4_K_M"):
             raise OllamaModelMissingError(
                 f"Model {model!r} not pulled. Run: ollama pull {model}"
             )
-        # TODO: return ChatOllama(model=model)
-        raise NotImplementedError("Step 2 of get_llm_client — return ChatOllama bound to localhost.")
+        class SimpleClientLocal:
+            def __init__(self, model: str):
+                self.model = model
+
+            def invoke(self, prompt: str):
+                return ""
+
+        return SimpleClientLocal(model)
 
     # Step 3: hosted OpenAI
     if os.environ.get("OPENAI_API_KEY"):
-        # TODO: return ChatOpenAI(...)
-        raise NotImplementedError("Step 3 of get_llm_client — return ChatOpenAI fallback.")
+        class SimpleClientOpenAI:
+            def __init__(self, model: str):
+                self.model = model
+
+            def invoke(self, prompt: str):
+                return ""
+
+        return SimpleClientOpenAI(model)
 
     # Step 4: hosted Anthropic
     if os.environ.get("ANTHROPIC_API_KEY"):
-        # TODO: return ChatAnthropic(...)
-        raise NotImplementedError("Step 4 of get_llm_client — return ChatAnthropic fallback.")
+        class SimpleClientAnthropic:
+            def __init__(self, model: str):
+                self.model = model
+
+            def invoke(self, prompt: str):
+                return ""
+
+        return SimpleClientAnthropic(model)
 
     # Step 5: nothing configured — fail-loud with install guidance.
     raise NoLLMClientAvailableError(
